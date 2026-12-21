@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Microsoft.Extensions.Logging;
@@ -13,6 +15,12 @@ namespace Soenneker.Blob.Fetch;
 /// <inheritdoc cref="IBlobFetchUtil"/>
 public sealed class BlobFetchUtil : IBlobFetchUtil
 {
+    private static readonly Action<ILogger, string, string?, Exception?> _logListing =
+        LoggerMessage.Define<string, string?>(LogLevel.Debug, default, "Getting all blob items from container ({container}) with prefix ({prefix})...", new LogDefineOptions { SkipEnabledCheck = true });
+
+    private static readonly Action<ILogger, string, string?, Exception?> _logListed =
+        LoggerMessage.Define<string, string?>(LogLevel.Debug, default, "Completed getting all blob items in container ({container}) with prefix ({prefix})", new LogDefineOptions { SkipEnabledCheck = true });
+
     private readonly ILogger<BlobFetchUtil> _logger;
     private readonly IBlobContainerUtil _blobContainerUtil;
 
@@ -25,27 +33,29 @@ public sealed class BlobFetchUtil : IBlobFetchUtil
     public async ValueTask<List<BlobItem>> GetAllBlobItems(string blobContainer, string? prefix = null, CancellationToken cancellationToken = default)
     {
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Getting all blob items from container ({container}) with prefix ({prefix})...", blobContainer, prefix);
+            _logListing(_logger, blobContainer, prefix, null);
 
         BlobContainerClient container = await _blobContainerUtil.Get(blobContainer, cancellationToken: cancellationToken)
                                                                 .NoSync();
 
-        var blobItems = new List<BlobItem>();
+        List<BlobItem>? blobItems = null;
 
         var blobGetOptions = new GetBlobsOptions
         {
             Prefix = prefix
         };
 
-        await foreach (BlobItem blobItem in container.GetBlobsAsync(blobGetOptions, cancellationToken: cancellationToken)
-                                                     .ConfigureAwait(false))
+        AsyncPageable<BlobItem> blobs = container.GetBlobsAsync(blobGetOptions, cancellationToken: cancellationToken);
+        await foreach (Page<BlobItem> page in blobs.AsPages().ConfigureAwait(false))
         {
-            blobItems.Add(blobItem);
+            IReadOnlyList<BlobItem> values = page.Values;
+            blobItems ??= new List<BlobItem>(values.Count);
+            blobItems.AddRange(values);
         }
 
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Completed getting all blob items in container ({container}) with prefix ({prefix})", blobContainer, prefix);
+            _logListed(_logger, blobContainer, prefix, null);
 
-        return blobItems;
+        return blobItems ?? [];
     }
 }
